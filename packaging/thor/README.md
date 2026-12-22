@@ -5,8 +5,9 @@ targeting Pocknix and other Arch Linux ARM systems with the two built-in DSI
 panels. The plugin package is at the repository root; the stock Denial shell
 stays the reference desktop.
 
-The core Denial changes it uses are in
-[theodotdot/denial@dual-panel-core](https://github.com/theodotdot/denial/tree/dual-panel-core).
+The core Denial changes it uses are tracked in
+[denialwm/denial#496](https://github.com/denialwm/denial/issues/496)
+([branch](https://github.com/theodotdot/denial/tree/dual-panel-core)).
 
 ## What is included
 

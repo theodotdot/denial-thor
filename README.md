@@ -3,8 +3,8 @@
 An AYN Thor two-panel shell plugin for [Denial](https://github.com/denialwm/denial).
 
 The plugin package is at the repository root. It needs a Denial core with the
-dual-panel support in
-[theodotdot/denial@dual-panel-core](https://github.com/theodotdot/denial/tree/dual-panel-core).
+dual-panel support tracked in [denialwm/denial#496](https://github.com/denialwm/denial/issues/496)
+([branch](https://github.com/theodotdot/denial/tree/dual-panel-core)).
 Hardware integration files (InputPlumber profiles, shortcut defaults, default
 output layout and watcher) are under [`packaging/thor`](packaging/thor).
 
