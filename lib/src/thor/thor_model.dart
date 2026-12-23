@@ -1659,10 +1659,23 @@ class ThorShellController extends Notifier<ThorShellState> {
 
   void _openWindowMenuForActiveApp() {
     int? monitorId;
-    final focusedId = state.focusedControlId;
-    final focused = focusedId == null ? null : _focusTargets[focusedId];
-    if (focused != null && _foregroundWindow(focused.monitorId) != null) {
-      monitorId = focused.monitorId;
+    // The compositor's foreground app decides which panel's window the menu
+    // manages. Shell focus rings and last-touched state can lag behind an
+    // app focused from another panel, such as an Android app on the bottom.
+    final shell = ref.read(shellControllerProvider);
+    final focusedWindow = shell.windowByObjectId(shell.foregroundObjectId);
+    if (focusedWindow != null &&
+        focusedWindow.isUserApp &&
+        !focusedWindow.minimized &&
+        _foregroundWindow(focusedWindow.monitorId) != null) {
+      monitorId = focusedWindow.monitorId;
+    }
+    if (monitorId == null) {
+      final focusedId = state.focusedControlId;
+      final focused = focusedId == null ? null : _focusTargets[focusedId];
+      if (focused != null && _foregroundWindow(focused.monitorId) != null) {
+        monitorId = focused.monitorId;
+      }
     }
     if (monitorId == null) {
       final touched = state.lastTouchedMonitorId;

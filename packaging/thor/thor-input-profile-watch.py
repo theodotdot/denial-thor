@@ -20,6 +20,11 @@ import shutil
 import subprocess
 import sys
 import time
+ 
+try:
+    import dbus
+except ImportError:
+    dbus = None
 
 SERVICE = "org.shadowblip.InputPlumber"
 IFACE = "org.shadowblip.Input.CompositeDevice"
@@ -73,6 +78,43 @@ def load_profile(path: str, profile_path: str) -> bool:
         )
         is not None
     )
+
+
+class Plumber:
+    """Persistent InputPlumber D-Bus client; loading a profile costs ~10 ms."""
+
+    def __init__(self, device: str) -> None:
+        self.device = device
+        self._iface = None
+        self._props = None
+        if dbus is not None:
+            try:
+                obj = dbus.SystemBus().get_object(SERVICE, device)
+                self._iface = dbus.Interface(obj, IFACE)
+                self._props = dbus.Interface(
+                    obj, "org.freedesktop.DBus.Properties"
+                )
+            except Exception:
+                self._iface = None
+                self._props = None
+
+    def profile_path(self) -> str | None:
+        if self._props is not None:
+            try:
+                return str(self._props.Get(IFACE, "ProfilePath"))
+            except Exception:
+                pass
+        current = get_profile(self.device)
+        return current[1] if current else None
+
+    def load(self, profile_path: str) -> bool:
+        if self._iface is not None:
+            try:
+                self._iface.LoadProfilePath(profile_path)
+                return True
+            except Exception:
+                pass
+        return load_profile(self.device, profile_path)
 
 
 def denial_ctl() -> str | None:
@@ -255,34 +297,68 @@ def main() -> int:
         f"game={args.game_profile} marker={marker}",
         flush=True,
     )
+    plumber = Plumber(device)
+    data = initial
+    last_data_at = time.monotonic()
+    last_marker = os.path.exists(marker)
+    last_checked = 0.0
+    applied_desired: str | None = None
     while True:
-        data = denial_windows()
-        if data is None:
-            print("[thor-input] denial controls gone", file=sys.stderr, flush=True)
-            return 1
+        now = time.monotonic()
         shell_owns = os.path.exists(marker)
-        window = focused_window(data)
-        game = not shell_owns and is_game_or_android(
-            window, data, android_ids, game_ids, prefixes
-        )
-        desired = args.game_profile if game else args.shell_profile
-        current = get_profile(device)
-        if current is None:
-            time.sleep(args.interval)
-            continue
-        _, path = current
-        if os.path.realpath(path) != os.path.realpath(desired):
-            if load_profile(device, desired):
-                focused = window.get("app_id") if isinstance(window, dict) else None
-                why = "shell owns input" if shell_owns else f"focused={focused!r}"
-                print(
-                    f"[thor-input] {why} -> {'game' if game else 'shell'} "
-                    f"({desired})",
-                    flush=True,
-                )
+        if shell_owns:
+            desired = args.shell_profile
+            why = "shell owns input"
+        else:
+            if last_marker or data is None or now - last_data_at >= 0.25:
+                fresh = denial_windows()
+                if fresh is not None:
+                    data = fresh
+                    last_data_at = now
+                elif data is None or now - last_data_at > 5.0:
+                    print(
+                        "[thor-input] denial controls gone",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    return 1
+            window = focused_window(data)
+            game = is_game_or_android(
+                window, data, android_ids, game_ids, prefixes
+            )
+            desired = args.game_profile if game else args.shell_profile
+            focused = window.get("app_id") if isinstance(window, dict) else None
+            why = f"focused={focused!r}"
+        last_marker = shell_owns
+        # Only ask InputPlumber when the desired profile changed, or once a
+        # second to notice a profile another tool loaded behind us.
+        if desired != applied_desired or now - last_checked >= 1.0:
+            current = plumber.profile_path()
+            if current is None:
+                time.sleep(0.05)
+                continue
+            if os.path.realpath(current) != os.path.realpath(desired):
+                if plumber.load(desired):
+                    print(
+                        f"[thor-input] {why} -> "
+                        f"{'game' if desired == args.game_profile else 'shell'} "
+                        f"({desired})",
+                        flush=True,
+                    )
+                    applied_desired = desired
+                else:
+                    print(
+                        f"[thor-input] failed to load {desired}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    applied_desired = None
             else:
-                print(f"[thor-input] failed to load {desired}", file=sys.stderr, flush=True)
-        time.sleep(args.interval)
+                applied_desired = desired
+            last_checked = now
+        # A shell overlay can open and close faster than a controller tap:
+        # poll the marker at 10 ms and only touch denialctl while an app is up.
+        time.sleep(0.01)
 
 
 if __name__ == "__main__":

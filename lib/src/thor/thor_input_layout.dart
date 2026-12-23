@@ -5,6 +5,7 @@ import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/state.dart';
 
 import 'thor_model.dart';
+import 'thor_system_overlay.dart';
 
 /// Publishes one scene-wide input layout for all Thor panels.
 ///
@@ -38,6 +39,7 @@ class _ThorInputLayoutPublisherState
           state.windowSnapshotSequence,
           state.foregroundObjectId,
           state.locked,
+          state.layerSurfaces,
         ),
       ),
     );
@@ -79,6 +81,12 @@ class _ThorInputLayoutPublisherState
           })
         >[];
     var anyModal = false;
+    final systemOverlay = locked
+        ? null
+        : thorSystemOverlayIn(shell.layerSurfaces);
+    final systemOverlayPanel = systemOverlay == null
+        ? null
+        : thorSystemOverlayPanel(systemOverlay, panels);
 
     for (final panel in panels) {
       final panelState = thor.panelFor(panel.monitorId);
@@ -91,6 +99,27 @@ class _ThorInputLayoutPublisherState
               window.monitorId == panel.monitorId
           ? window
           : null;
+      final panelOverlay =
+          systemOverlay != null &&
+              systemOverlayPanel?.monitorId == panel.monitorId
+          ? systemOverlay
+          : null;
+      if (panelOverlay != null) {
+        // Denial's own overlay is modal on its panel. The app or home stays
+        // visible in Flutter underneath the dim, but takes no touches; the
+        // sheet itself is a native layer-shell window.
+        if (visible != null) {
+          entries.add((
+            panel: panel,
+            panelState: panelState,
+            window: visible,
+            hitTest: false,
+          ));
+        }
+        final hole = thorSystemOverlaySceneRect(panel, panelOverlay);
+        _addShellRegionsAround(shellRegions, panel.rect, hole);
+        continue;
+      }
       if (panelState.modalOpen) anyModal = true;
       if (visible == null) {
         shellRegions.add(panel.rect);
@@ -154,6 +183,22 @@ class _ThorInputLayoutPublisherState
       );
       visibleSurfaceIds.addAll(entry.window.visibleSurfaceIds);
     }
+    if (systemOverlay != null && systemOverlayPanel != null) {
+      final rect = thorSystemOverlaySceneRect(
+        systemOverlayPanel,
+        systemOverlay,
+      );
+      windowRegions.add(
+        InputWindowRegion(
+          window: systemOverlay,
+          rect: rect,
+          sourceRect: Offset.zero & rect.size,
+          z: entries.length + 1,
+          geometryLocked: true,
+        ),
+      );
+      visibleSurfaceIds.addAll(systemOverlay.visibleSurfaceIds);
+    }
 
     if (oskRect != null) {
       shellRegions.add(oskRect);
@@ -174,12 +219,14 @@ class _ThorInputLayoutPublisherState
       visibleSurfaceIds: visibleSurfaceIds.toList(growable: false)..sort(),
       // The shell owns keyboard navigation at home, in modals, and when the
       // last touched panel is shell-owned (home or modal). Touching an app's
-      // panel hands keyboard focus back to that app.
+      // panel hands keyboard focus back to that app. A system overlay keeps
+      // the keyboard with itself, as in the reference phone shell.
       keyboardCapture:
           locked ||
-          entries.isEmpty ||
-          anyModal ||
-          (lastTouched != null && !touchedAppActive),
+          (systemOverlay == null &&
+              (entries.isEmpty ||
+                  anyModal ||
+                  (lastTouched != null && !touchedAppActive))),
       exclusiveShellMode: locked,
       mobilePresentation: true,
     );
@@ -187,6 +234,32 @@ class _ThorInputLayoutPublisherState
     if (!ref.read(denialBridgeProvider).publishInputLayout(snapshot)) return;
     _epoch = snapshot.epoch;
     _last = snapshot;
+  }
+
+  void _addShellRegionsAround(List<Rect> regions, Rect area, Rect hole) {
+    final inner = area.intersect(hole);
+    if (inner.isEmpty) {
+      regions.add(area);
+      return;
+    }
+    if (inner.top > area.top) {
+      regions.add(Rect.fromLTRB(area.left, area.top, area.right, inner.top));
+    }
+    if (inner.bottom < area.bottom) {
+      regions.add(
+        Rect.fromLTRB(area.left, inner.bottom, area.right, area.bottom),
+      );
+    }
+    if (inner.left > area.left) {
+      regions.add(
+        Rect.fromLTRB(area.left, inner.top, inner.left, inner.bottom),
+      );
+    }
+    if (inner.right < area.right) {
+      regions.add(
+        Rect.fromLTRB(inner.right, inner.top, area.right, inner.bottom),
+      );
+    }
   }
 
   List<InputWindowRegion> _regionsForWindow(

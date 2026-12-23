@@ -37,6 +37,7 @@ import 'thor_osk.dart';
 import 'thor_plugins.dart';
 import 'thor_power_menu.dart';
 import 'thor_quick_settings.dart';
+import 'thor_system_overlay.dart';
 import '../widgets/desktop_window_close_animation.dart';
 import '../widgets/desktop_window_reveal.dart';
 import '../widgets/osk/shell_osk_panel.dart';
@@ -321,7 +322,7 @@ class _ThorRuntimeBindings extends ConsumerStatefulWidget {
 
 class _ThorRuntimeBindingsState extends ConsumerState<_ThorRuntimeBindings> {
   StreamSubscription<void>? _powerMenuRequests;
-  int _markerGeneration = 0;
+  bool? _markerOwns;
 
   @override
   void initState() {
@@ -372,7 +373,6 @@ class _ThorRuntimeBindingsState extends ConsumerState<_ThorRuntimeBindings> {
 
   @override
   void dispose() {
-    _markerGeneration++;
     unawaited(_powerMenuRequests?.cancel());
     _powerMenuRequests = null;
     try {
@@ -396,7 +396,6 @@ class _ThorRuntimeBindingsState extends ConsumerState<_ThorRuntimeBindings> {
   /// so a locked screen, OSK, quick settings or modal uses navigation keys
   /// even over a game or Android window.
   void _syncInputMarker() {
-    final generation = ++_markerGeneration;
     final thor = ref.read(thorShellControllerProvider);
     final session = ref.read(shellControllerProvider);
     final owns =
@@ -404,20 +403,20 @@ class _ThorRuntimeBindingsState extends ConsumerState<_ThorRuntimeBindings> {
         session.foregroundObjectId == null ||
         thor.focusGroup != null ||
         thor.panels.values.any((panel) => panel.modalOpen || panel.oskVisible);
-    final path = _inputMarkerPath;
-    scheduleMicrotask(() async {
-      if (!mounted || generation != _markerGeneration) return;
-      try {
-        final file = File(path);
-        if (owns) {
-          await file.writeAsString('nav\n', flush: true);
-        } else if (await file.exists()) {
-          await file.delete();
-        }
-      } on Object {
-        // Best-effort; the watcher falls back to focused-window detection.
+    if (owns == _markerOwns) return;
+    _markerOwns = owns;
+    try {
+      final file = File(_inputMarkerPath);
+      if (owns) {
+        // Synchronous on the runtime tmpfs: the watcher must see ownership
+        // before the next controller button is pressed.
+        file.writeAsStringSync('nav\n', flush: true);
+      } else if (file.existsSync()) {
+        file.deleteSync();
       }
-    });
+    } on Object {
+      // Best-effort; the watcher falls back to focused-window detection.
+    }
   }
 
   void _syncPower(ShellPowerSettings power) {
@@ -682,6 +681,15 @@ class _ThorKeyboardScopeState extends ConsumerState<_ThorKeyboardScope> {
       return KeyEventResult.ignored;
     }
     if (isDownOrRepeat) {
+      if (action == ThorInputAction.back &&
+          !oskBack &&
+          !ref.read(shellControllerProvider).locked) {
+        final overlay = ref.read(thorSystemOverlayProvider);
+        if (overlay != null) {
+          ref.read(denialBridgeProvider).navigateBack(overlay);
+          return KeyEventResult.handled;
+        }
+      }
       if (oskAction) {
         final nav = switch (action) {
           ThorInputAction.up => ShellOskNav.up,
@@ -978,6 +986,11 @@ class _ThorPanelSceneState extends ConsumerState<_ThorPanelScene> {
     final locked = ref.watch(
       shellControllerProvider.select((state) => state.locked),
     );
+    final systemOverlay = ref.watch(thorSystemOverlayProvider);
+    final panelLayouts = ref.watch(thorPanelLayoutsProvider);
+    final overlayPanel = systemOverlay == null
+        ? null
+        : thorSystemOverlayPanel(systemOverlay, panelLayouts);
     final resizeApps = ref.watch(
       shellSettingsProvider.select((state) => state.osk.resizeApps),
     );
@@ -1178,6 +1191,15 @@ class _ThorPanelSceneState extends ConsumerState<_ThorPanelScene> {
             ),
             if (panel.role == ThorPanelRole.top)
               const Positioned.fill(child: ThorLevelHud()),
+            if (!locked &&
+                systemOverlay != null &&
+                overlayPanel?.monitorId == panel.monitorId)
+              Positioned.fill(
+                child: ThorSystemOverlayLayer(
+                  panel: panel,
+                  overlay: systemOverlay,
+                ),
+              ),
             if (locked) Positioned.fill(child: ThorLockOverlay(panel: panel)),
             if (panel.role == ThorPanelRole.bottom && panelState.oskVisible)
               Positioned.fill(child: ThorOskLayer(panel: panel)),
