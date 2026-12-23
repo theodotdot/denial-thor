@@ -44,6 +44,7 @@ class _ThorInputLayoutPublisherState
         ),
       ),
     );
+    ref.watch(thorAppsScaleProvider);
     _schedulePublish(panels);
     return widget.child;
   }
@@ -61,6 +62,7 @@ class _ThorInputLayoutPublisherState
   void _publish(List<ThorPanelLayout> panels) {
     final thor = ref.read(thorShellControllerProvider);
     final shell = ref.read(shellControllerProvider);
+    final appsScale = ref.read(thorAppsScaleProvider);
     final locked = shell.locked;
     final shellRegions = <Rect>[];
     final softwareKeyboardRegions = <Rect>[];
@@ -117,7 +119,11 @@ class _ThorInputLayoutPublisherState
             hitTest: false,
           ));
         }
-        final hole = thorSystemOverlaySceneRect(panel, panelOverlay);
+        final hole = thorSystemOverlaySceneRect(
+          panel,
+          panelOverlay,
+          appsScale: appsScale,
+        );
         _addShellRegionsAround(shellRegions, panel.rect, hole);
         continue;
       }
@@ -188,6 +194,7 @@ class _ThorInputLayoutPublisherState
       final rect = thorSystemOverlaySceneRect(
         systemOverlayPanel,
         systemOverlay,
+        appsScale: appsScale,
       );
       if (systemOverlay.isLayerShell) {
         final sourceSize = systemOverlay.geometry?.size ?? rect.size;
@@ -202,12 +209,7 @@ class _ThorInputLayoutPublisherState
         );
       } else {
         windowRegions.addAll(
-          _regionsForWindow(
-            systemOverlay,
-            rect,
-            z: entries.length + 1,
-            hitTest: true,
-          ),
+          _regionsForOverlayWindow(systemOverlay, rect, z: entries.length + 1),
         );
       }
       visibleSurfaceIds.addAll(systemOverlay.visibleSurfaceIds);
@@ -273,6 +275,51 @@ class _ThorInputLayoutPublisherState
         Rect.fromLTRB(inner.right, inner.top, area.right, inner.bottom),
       );
     }
+  }
+
+  /// System dialogs are drawn into [popupRect] by mapping the window's whole
+  /// presentation frame onto it. Map input with the same per-axis scale so a
+  /// touch lands on the control it appears over.
+  List<InputWindowRegion> _regionsForOverlayWindow(
+    DenialWindow window,
+    Rect popupRect, {
+    required int z,
+  }) {
+    final frame = window.presentationCoordinateRect;
+    final content = window.contentCoordinateRect;
+    if (frame.isEmpty ||
+        content.isEmpty ||
+        popupRect.width <= 0 ||
+        popupRect.height <= 0) {
+      return const <InputWindowRegion>[];
+    }
+    final scaleX = popupRect.width / frame.width;
+    final scaleY = popupRect.height / frame.height;
+    final contentRect = Rect.fromLTRB(
+      popupRect.left + (content.left - frame.left) * scaleX,
+      popupRect.top + (content.top - frame.top) * scaleY,
+      popupRect.left + (content.right - frame.left) * scaleX,
+      popupRect.top + (content.bottom - frame.top) * scaleY,
+    );
+    final visible = contentRect.intersect(popupRect);
+    if (visible.isEmpty) return const <InputWindowRegion>[];
+    final sourceRect = Rect.fromLTRB(
+      content.left + (visible.left - contentRect.left) / scaleX,
+      content.top + (visible.top - contentRect.top) / scaleY,
+      content.left + (visible.right - contentRect.left) / scaleX,
+      content.top + (visible.bottom - contentRect.top) / scaleY,
+    );
+    return <InputWindowRegion>[
+      InputWindowRegion(
+        window: window,
+        surfaceId: window.objectId,
+        rect: visible,
+        sourceRect: sourceRect,
+        z: z,
+        hitTest: true,
+        geometryLocked: true,
+      ),
+    ];
   }
 
   List<InputWindowRegion> _regionsForWindow(

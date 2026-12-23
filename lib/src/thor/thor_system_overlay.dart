@@ -1,9 +1,12 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:denial_flutter_sdk/models.dart';
+import 'package:denial_flutter_sdk/platform.dart' show DenialSettingsDocument;
 import 'package:denial_flutter_sdk/rendering.dart';
 import 'package:denial_flutter_sdk/settings.dart';
 import 'package:denial_flutter_sdk/state.dart';
@@ -44,13 +47,80 @@ final thorSystemOverlayProvider = Provider<DenialWindow?>((ref) {
   return thorSystemOverlayIn(overlay.layers, overlay.windows);
 });
 
-/// The panel that shows [overlay]. A layer surface or own dialog keeps its
-/// output's monitor id; when that output is no longer among the panels, the
-/// top panel shows it.
+/// The user's native App size (`apps.scale`). Pinned desktop dialogs follow
+/// it like other desktop windows; the Thor popup deliberately presents them
+/// at the shell's 520-wide dialog size instead, dividing by this scale.
+final thorAppsScaleProvider = NotifierProvider<ThorAppsScaleController, double>(
+  ThorAppsScaleController.new,
+);
+
+class ThorAppsScaleController extends Notifier<double> {
+  static const double _minimum = 1.0;
+  static const double _maximum = 3.0;
+
+  int _revision = 0;
+  int _generation = 0;
+
+  @override
+  double build() {
+    final transport = DenialSettingsDocumentTransport(
+      ref.watch(denialBridgeProvider),
+    );
+    final generation = ++_generation;
+    _revision = 0;
+    final subscription = transport.settingsDocumentUpdates.listen(
+      (document) => _accept(document, generation),
+      onError: (Object _) {},
+    );
+    ref.onDispose(subscription.cancel);
+    scheduleMicrotask(() async {
+      try {
+        _accept(await transport.read(), generation);
+      } on Object {
+        // Keep the default until a document arrives. Native validates the
+        // document, so an absent or unusable scale simply means 1.0.
+      }
+    });
+    return 1.0;
+  }
+
+  void _accept(DenialSettingsDocument document, int generation) {
+    if (!ref.mounted ||
+        generation != _generation ||
+        document.revision < _revision) {
+      return;
+    }
+    _revision = document.revision;
+    try {
+      final decoded = jsonDecode(document.json);
+      final apps = decoded is Map<String, Object?> ? decoded['apps'] : null;
+      final scale = apps is Map<String, Object?> ? apps['scale'] : null;
+      state =
+          scale is num &&
+              scale.isFinite &&
+              scale >= _minimum &&
+              scale <= _maximum
+          ? scale.toDouble()
+          : 1.0;
+    } on Object {
+      state = 1.0;
+    }
+  }
+}
+
+/// The panel that shows [overlay]. A pinned desktop dialog always shows on
+/// the top panel so the bottom panel's OSK can never cover it. A layer
+/// surface keeps its output's monitor id; when that output is no longer
+/// among the panels, the top panel shows it.
 ThorPanelLayout? thorSystemOverlayPanel(
   DenialWindow overlay,
   List<ThorPanelLayout> panels,
 ) {
+  if (!overlay.isLayerShell) {
+    for (final panel in panels) {
+      if (panel.role == ThorPanelRole.top) return panel;
+    }
+  }
   for (final panel in panels) {
     if (panel.monitorId == overlay.monitorId) return panel;
   }
@@ -64,11 +134,25 @@ ThorPanelLayout? thorSystemOverlayPanel(
 ///
 /// It uses the window menu's 14-pixel margin and never scales a desktop
 /// dialog up; the layer-surface fallback keeps its aspect when scaled down.
-Rect thorSystemOverlayLocalRect(ThorPanelLayout panel, DenialWindow overlay) {
+/// A pinned desktop dialog follows the user's App size natively, so its
+/// geometry is divided by [appsScale] to restore the 520-wide dialog size.
+Rect thorSystemOverlayLocalRect(
+  ThorPanelLayout panel,
+  DenialWindow overlay, {
+  required double appsScale,
+}) {
   const margin = 14.0;
   final panelSize = panel.rect.size;
   final topInset = thorPanelTopInset(panel);
-  final surface = overlay.geometry?.size ?? panelSize;
+  final geometry = overlay.geometry?.size ?? panelSize;
+  final appsScaleFactor =
+      !overlay.isLayerShell &&
+          appsScale.isFinite &&
+          appsScale >= 1.0 &&
+          appsScale <= 3.0
+      ? appsScale
+      : 1.0;
+  final surface = geometry / appsScaleFactor;
   final maxWidth = math.max(0.0, panelSize.width - margin * 2);
   final maxHeight = math.max(0.0, panelSize.height - topInset - margin * 2);
   final widthScale = surface.width.isFinite && surface.width > 0
@@ -85,15 +169,22 @@ Rect thorSystemOverlayLocalRect(ThorPanelLayout panel, DenialWindow overlay) {
       ? surface.height * scale
       : maxHeight;
   return Rect.fromLTWH(
-    (panelSize.width - width) / 2,
+    math.max(margin, panelSize.width - margin - width),
     math.max(topInset + margin, panelSize.height - margin - height),
     width,
     height,
   );
 }
 
-Rect thorSystemOverlaySceneRect(ThorPanelLayout panel, DenialWindow overlay) =>
-    thorSystemOverlayLocalRect(panel, overlay).shift(panel.rect.topLeft);
+Rect thorSystemOverlaySceneRect(
+  ThorPanelLayout panel,
+  DenialWindow overlay, {
+  required double appsScale,
+}) => thorSystemOverlayLocalRect(
+  panel,
+  overlay,
+  appsScale: appsScale,
+).shift(panel.rect.topLeft);
 
 ({Color color, double alpha}) _gpuiDialogFill({
   required ShellAppearanceSettings appearance,
@@ -158,7 +249,7 @@ Color _shellBackingFor(Color target, Color overlay, double alpha) {
 /// Draws one panel's modal system overlay: a dimmed barrier owned by Flutter
 /// and the dialog itself, whose touches and keyboard go through the native
 /// input layout.
-class ThorSystemOverlayLayer extends ConsumerWidget {
+class ThorSystemOverlayLayer extends ConsumerStatefulWidget {
   const ThorSystemOverlayLayer({
     super.key,
     required this.panel,
@@ -168,10 +259,45 @@ class ThorSystemOverlayLayer extends ConsumerWidget {
   final ThorPanelLayout panel;
   final DenialWindow overlay;
 
+  @override
+  ConsumerState<ThorSystemOverlayLayer> createState() =>
+      _ThorSystemOverlayLayerState();
+}
+
+class _ThorSystemOverlayLayerState
+    extends ConsumerState<ThorSystemOverlayLayer> {
   static const Color _dim = Color(0x66000000);
 
+  int? _focusedObjectId;
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  void initState() {
+    super.initState();
+    _focusDialog();
+  }
+
+  @override
+  void didUpdateWidget(ThorSystemOverlayLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.overlay.objectId != widget.overlay.objectId) {
+      _focusDialog();
+    }
+  }
+
+  void _focusDialog() {
+    final overlay = widget.overlay;
+    if (overlay.isLayerShell || _focusedObjectId == overlay.objectId) return;
+    _focusedObjectId = overlay.objectId;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.overlay.objectId != overlay.objectId) return;
+      ref.read(denialBridgeProvider).focusWindow(overlay);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final panel = widget.panel;
+    final overlay = widget.overlay;
     final theme = context.shellTheme;
     final colors = theme.colors;
     final settings = ref.watch(shellSettingsProvider);
@@ -190,7 +316,12 @@ class ThorSystemOverlayLayer extends ConsumerWidget {
       fill.color,
       fill.alpha,
     );
-    final rect = thorSystemOverlayLocalRect(panel, overlay);
+    final appsScale = ref.watch(thorAppsScaleProvider);
+    final rect = thorSystemOverlayLocalRect(
+      panel,
+      overlay,
+      appsScale: appsScale,
+    );
     final radius = theme.borderRadius(18);
     final barrier = ColoredBox(color: _dim);
     return Stack(
