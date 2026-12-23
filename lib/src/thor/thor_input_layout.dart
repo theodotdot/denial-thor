@@ -40,6 +40,7 @@ class _ThorInputLayoutPublisherState
           state.foregroundObjectId,
           state.locked,
           state.layerSurfaces,
+          state.openAppWindows,
         ),
       ),
     );
@@ -83,7 +84,7 @@ class _ThorInputLayoutPublisherState
     var anyModal = false;
     final systemOverlay = locked
         ? null
-        : thorSystemOverlayIn(shell.layerSurfaces);
+        : thorSystemOverlayIn(shell.layerSurfaces, shell.openAppWindows);
     final systemOverlayPanel = systemOverlay == null
         ? null
         : thorSystemOverlayPanel(systemOverlay, panels);
@@ -188,16 +189,27 @@ class _ThorInputLayoutPublisherState
         systemOverlayPanel,
         systemOverlay,
       );
-      final sourceSize = systemOverlay.geometry?.size ?? rect.size;
-      windowRegions.add(
-        InputWindowRegion(
-          window: systemOverlay,
-          rect: rect,
-          sourceRect: Offset.zero & sourceSize,
-          z: entries.length + 1,
-          geometryLocked: true,
-        ),
-      );
+      if (systemOverlay.isLayerShell) {
+        final sourceSize = systemOverlay.geometry?.size ?? rect.size;
+        windowRegions.add(
+          InputWindowRegion(
+            window: systemOverlay,
+            rect: rect,
+            sourceRect: Offset.zero & sourceSize,
+            z: entries.length + 1,
+            geometryLocked: true,
+          ),
+        );
+      } else {
+        windowRegions.addAll(
+          _regionsForWindow(
+            systemOverlay,
+            rect,
+            z: entries.length + 1,
+            hitTest: true,
+          ),
+        );
+      }
       visibleSurfaceIds.addAll(systemOverlay.visibleSurfaceIds);
     }
 

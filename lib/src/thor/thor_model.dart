@@ -84,6 +84,11 @@ String thorPowerMenuGroup(int monitorId) => 'power-menu:$monitorId';
 String thorComboSettingsGroup(int monitorId) => 'combo-settings:$monitorId';
 String thorDrawerGroup(int monitorId) => 'drawer:$monitorId';
 
+/// Denial's own dialog window (Polkit, Access, AppChooser), rendered as the
+/// shell's system overlay instead of as a regular app on a panel.
+bool thorSystemDialogWindow(DenialWindow window) =>
+    window.isUserApp && window.pinned && window.appId.startsWith('dev.denial.');
+
 /// One built-in panel's role in the Thor composition.
 enum ThorPanelRole { top, bottom }
 
@@ -641,7 +646,10 @@ class ThorShellController extends Notifier<ThorShellState> {
         ? null
         : byId[foregroundObjectId];
     final focusedUsable =
-        focused != null && focused.isUserApp && !focused.minimized;
+        focused != null &&
+        focused.isUserApp &&
+        !focused.minimized &&
+        !thorSystemDialogWindow(focused);
     final next = Map<int, ThorPanelState>.of(state.panels);
     var changed = false;
     final bridge = ref.read(denialBridgeProvider);
@@ -654,7 +662,8 @@ class ThorShellController extends Notifier<ThorShellState> {
           current != null &&
           current.isUserApp &&
           !current.minimized &&
-          current.monitorId == monitorId;
+          current.monitorId == monitorId &&
+          !thorSystemDialogWindow(current);
       int? targetId;
       final focusedHere =
           focusedUsable &&
@@ -677,6 +686,7 @@ class ThorShellController extends Notifier<ThorShellState> {
                   window.isUserApp &&
                   !window.minimized &&
                   window.monitorId == monitorId &&
+                  !thorSystemDialogWindow(window) &&
                   !_dismissedObjectIds.contains(window.objectId),
             )
             .toList(growable: false);
@@ -721,6 +731,7 @@ class ThorShellController extends Notifier<ThorShellState> {
     if (window == null ||
         !window.isUserApp ||
         window.minimized ||
+        thorSystemDialogWindow(window) ||
         window.monitorId != monitorId) {
       return null;
     }
@@ -1663,6 +1674,7 @@ class ThorShellController extends Notifier<ThorShellState> {
     // manages. Shell focus rings and last-touched state can lag behind an
     // app focused from another panel, such as an Android app on the bottom.
     final shell = ref.read(shellControllerProvider);
+    if (shell.openAppWindows.any(thorSystemDialogWindow)) return;
     final focusedWindow = shell.windowByObjectId(shell.foregroundObjectId);
     if (focusedWindow != null &&
         focusedWindow.isUserApp &&

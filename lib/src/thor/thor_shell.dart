@@ -398,9 +398,11 @@ class _ThorRuntimeBindingsState extends ConsumerState<_ThorRuntimeBindings> {
   void _syncInputMarker() {
     final thor = ref.read(thorShellControllerProvider);
     final session = ref.read(shellControllerProvider);
+    final foreground = session.windowByObjectId(session.foregroundObjectId);
     final owns =
         session.locked ||
         session.foregroundObjectId == null ||
+        (foreground != null && thorSystemDialogWindow(foreground)) ||
         thor.focusGroup != null ||
         thor.panels.values.any((panel) => panel.modalOpen || panel.oskVisible);
     if (owns == _markerOwns) return;

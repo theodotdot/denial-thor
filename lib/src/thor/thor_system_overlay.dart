@@ -5,14 +5,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/rendering.dart';
+import 'package:denial_flutter_sdk/settings.dart';
 import 'package:denial_flutter_sdk/state.dart';
 import 'package:denial_flutter_sdk/theme.dart';
 
 import 'thor_model.dart';
 
-/// Denial's own mobile overlay (Polkit, Access, AppChooser): a layer-shell
-/// overlay named `dev.denial.*` that the phone shell draws as a bottom sheet.
-DenialWindow? thorSystemOverlayIn(Iterable<DenialWindow> layerSurfaces) {
+/// Denial's own dialog: a mobile layer-shell overlay named `dev.denial.*`,
+/// or the pinned dialog window the desktop layout produces.
+DenialWindow? thorSystemOverlayIn(
+  Iterable<DenialWindow> layerSurfaces,
+  Iterable<DenialWindow> appWindows,
+) {
   for (final surface in layerSurfaces.toList().reversed) {
     if (surface.contentKind == DenialWindowContentKind.layerShellOverlay &&
         surface.appId.startsWith('dev.denial.') &&
@@ -21,18 +25,28 @@ DenialWindow? thorSystemOverlayIn(Iterable<DenialWindow> layerSurfaces) {
       return surface;
     }
   }
+  for (final window in appWindows.toList().reversed) {
+    if (thorSystemDialogWindow(window) &&
+        window.geometry != null &&
+        window.surfaceLayers.isNotEmpty) {
+      return window;
+    }
+  }
   return null;
 }
 
 final thorSystemOverlayProvider = Provider<DenialWindow?>((ref) {
-  final layers = ref.watch(
-    shellControllerProvider.select((state) => state.layerSurfaces),
+  final overlay = ref.watch(
+    shellControllerProvider.select(
+      (state) => (layers: state.layerSurfaces, windows: state.openAppWindows),
+    ),
   );
-  return thorSystemOverlayIn(layers);
+  return thorSystemOverlayIn(overlay.layers, overlay.windows);
 });
 
-/// The panel that shows [overlay]. A layer surface keeps its output's monitor
-/// id; when that output is no longer among the panels, the top panel shows it.
+/// The panel that shows [overlay]. A layer surface or own dialog keeps its
+/// output's monitor id; when that output is no longer among the panels, the
+/// top panel shows it.
 ThorPanelLayout? thorSystemOverlayPanel(
   DenialWindow overlay,
   List<ThorPanelLayout> panels,
@@ -48,10 +62,10 @@ ThorPanelLayout? thorSystemOverlayPanel(
 
 /// The overlay's popup rect in its panel's local coordinates.
 ///
-/// It has quick settings' 8-pixel margin, an opaque shell panel behind the
-/// layer surface, and a uniform scale so the client's card keeps its aspect.
+/// It uses the window menu's 14-pixel margin and never scales a desktop
+/// dialog up; the layer-surface fallback keeps its aspect when scaled down.
 Rect thorSystemOverlayLocalRect(ThorPanelLayout panel, DenialWindow overlay) {
-  const margin = 8.0;
+  const margin = 14.0;
   final panelSize = panel.rect.size;
   final topInset = thorPanelTopInset(panel);
   final surface = overlay.geometry?.size ?? panelSize;
@@ -81,9 +95,69 @@ Rect thorSystemOverlayLocalRect(ThorPanelLayout panel, DenialWindow overlay) {
 Rect thorSystemOverlaySceneRect(ThorPanelLayout panel, DenialWindow overlay) =>
     thorSystemOverlayLocalRect(panel, overlay).shift(panel.rect.topLeft);
 
+({Color color, double alpha}) _gpuiDialogFill({
+  required ShellAppearanceSettings appearance,
+  required bool light,
+  required bool layer,
+}) {
+  final glass = appearance.glass;
+  final windowAlpha = switch (appearance.transparencyMode) {
+    ShellTransparencyMode.off => 1.0,
+    ShellTransparencyMode.glass || ShellTransparencyMode.blur =>
+      glass.windowOpacity.clamp(3 / 255, 1.0).toDouble(),
+  };
+  final panelAlpha = switch (appearance.transparencyMode) {
+    ShellTransparencyMode.off => 1.0,
+    ShellTransparencyMode.glass =>
+      glass.appPanelOpacity.clamp(0.0, 1.0).toDouble(),
+    ShellTransparencyMode.blur =>
+      appearance.panelOpacity.clamp(0.05, 1.0).toDouble(),
+  };
+  // The dialogue's Look palette in denial-apps.
+  const darkForeground = Color(0xFFF2F1EF);
+  const darkRaised = Color(0xFF2C2B29);
+  const darkCanvas = Color(0xFF22211F);
+  const lightRaised = Color(0xFFFFFFFF);
+  const lightCanvas = Color(0xFFF7F6F3);
+  if (layer) {
+    if (windowAlpha >= 1.0) {
+      return (color: light ? lightRaised : darkRaised, alpha: 1.0);
+    }
+    if (!light) return (color: darkForeground, alpha: 0.06);
+    final floor = 1.0 - (1.0 - 0.86) / (1.0 - windowAlpha);
+    return (
+      color: lightRaised,
+      alpha: math.max(panelAlpha, floor).clamp(0.0, 1.0).toDouble(),
+    );
+  }
+  if (windowAlpha >= 1.0) {
+    return (color: light ? lightCanvas : darkCanvas, alpha: 1.0);
+  }
+  final floor = light ? 0.0 : 0.77;
+  return (
+    color: light ? lightRaised : const Color(0xFF000000),
+    alpha: math.max(windowAlpha, floor).clamp(0.0, 1.0).toDouble(),
+  );
+}
+
+/// Chooses the shell backing colour so the client's translucent fill lands
+/// on the window menu's panel background colour.
+Color _shellBackingFor(Color target, Color overlay, double alpha) {
+  if (!alpha.isFinite || alpha <= 0.0 || alpha >= 1.0) return target;
+  int channel(double t, double o) =>
+      ((t * 255.0 - o * 255.0 * alpha) / (1.0 - alpha)).round().clamp(0, 255);
+
+  return Color.fromARGB(
+    255,
+    channel(target.r, overlay.r),
+    channel(target.g, overlay.g),
+    channel(target.b, overlay.b),
+  );
+}
+
 /// Draws one panel's modal system overlay: a dimmed barrier owned by Flutter
-/// and the layer-shell surface itself, whose touches and keyboard go through
-/// the native input layout.
+/// and the dialog itself, whose touches and keyboard go through the native
+/// input layout.
 class ThorSystemOverlayLayer extends ConsumerWidget {
   const ThorSystemOverlayLayer({
     super.key,
@@ -94,14 +168,30 @@ class ThorSystemOverlayLayer extends ConsumerWidget {
   final ThorPanelLayout panel;
   final DenialWindow overlay;
 
-  static const Color _dim = Color(0x8A050608);
+  static const Color _dim = Color(0x66000000);
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = context.shellTheme;
     final colors = theme.colors;
+    final settings = ref.watch(shellSettingsProvider);
+    final appearance = settings.appearance;
+    final light = appearance.transparencyMode == ShellTransparencyMode.glass
+        ? appearance.glass.appearance == ShellGlassAppearance.light
+        : appearance.colorSchemePreference.effectiveBrightness ==
+              Brightness.light;
+    final fill = _gpuiDialogFill(
+      appearance: appearance,
+      light: light,
+      layer: overlay.isLayerShell,
+    );
+    final backing = _shellBackingFor(
+      colors.panelBackground,
+      fill.color,
+      fill.alpha,
+    );
     final rect = thorSystemOverlayLocalRect(panel, overlay);
-    final radius = theme.borderRadius(24);
+    final radius = theme.borderRadius(18);
     final barrier = ColoredBox(color: _dim);
     return Stack(
       fit: StackFit.expand,
@@ -120,13 +210,13 @@ class ThorSystemOverlayLayer extends ConsumerWidget {
           rect: rect,
           child: Container(
             decoration: BoxDecoration(
-              color: colors.panelBackground.withValues(alpha: 0.98),
+              color: backing,
               borderRadius: radius,
               boxShadow: const <BoxShadow>[
                 BoxShadow(
-                  color: Color(0x77000000),
-                  blurRadius: 26,
-                  offset: Offset(0, 10),
+                  color: Color(0x66000000),
+                  blurRadius: 24,
+                  offset: Offset(0, 8),
                 ),
               ],
             ),

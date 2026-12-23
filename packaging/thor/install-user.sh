@@ -24,6 +24,17 @@ install -m 644 "$ROOT/packaging/thor/thor-input-profile-watch.service" \
   "$USER_SERVICE_DIR/thor-input-profile-watch.service"
 install -m 644 "$ROOT/packaging/thor/plugin-shortcuts.json" \
   "$(dirname -- "$DENIAL_CONFIG")/plugin-shortcuts.json"
+# The Thor shell draws Denial's dialogs as its own popup. Give the Polkit
+# agent and portal the desktop dialog kind (a 520-wide pinned window) instead
+# of the full-width mobile layer sheet; the shell renders that window.
+for unit in denial-polkit-agent denial-portal denial-portal-development; do
+  dropin_dir="$USER_SERVICE_DIR/$unit.service.d"
+  install -d -m 755 "$dropin_dir"
+  cat > "$dropin_dir/20-thor-desktop-dialog.conf" <<'EOF'
+[Service]
+Environment=DENIAL_SHELL_PROFILE=desktop
+EOF
+done
 if [ ! -e "$DENIAL_CONFIG" ]; then
   install -m 644 "$ROOT/packaging/thor/outputs.conf" "$DENIAL_CONFIG"
   printf 'Installed default Thor output layout: %s\n' "$DENIAL_CONFIG"
@@ -35,6 +46,9 @@ fi
 systemctl --user daemon-reload
 systemctl --user enable thor-input-profile-watch.service
 systemctl --user restart thor-input-profile-watch.service
+systemctl --user try-restart \
+  denial-polkit-agent.service denial-portal.service denial-portal-development.service \
+  >/dev/null 2>&1 || true
 
 if command -v busctl >/dev/null 2>&1; then
   device="$(
@@ -50,4 +64,5 @@ if command -v busctl >/dev/null 2>&1; then
 fi
 
 printf 'Installed Thor InputPlumber profiles and watcher.\n'
-printf 'Next: log into Denial with DENIAL_SHELL_PROFILE=mobile and apply the denial_thor plugin.\n'
+printf 'Installed desktop-dialog drop-ins for the Polkit agent and portal.\n'
+printf 'Next: tools/denial-pc install-thor-session, then log out and choose Denial (development).\n'

@@ -883,7 +883,11 @@ class ThorRecentsOverlay extends ConsumerWidget {
     final foregroundId = ref.watch(
       shellControllerProvider.select((state) => state.foregroundObjectId),
     );
-    final ordered = windows.reversed.toList(growable: false);
+    final ordered = windows
+        .where((window) => !thorSystemDialogWindow(window))
+        .toList(growable: false)
+        .reversed
+        .toList(growable: false);
     if (foregroundId != null) {
       final index = ordered.indexWhere((w) => w.objectId == foregroundId);
       if (index > 0) {
