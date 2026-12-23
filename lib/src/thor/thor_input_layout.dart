@@ -188,11 +188,12 @@ class _ThorInputLayoutPublisherState
         systemOverlayPanel,
         systemOverlay,
       );
+      final sourceSize = systemOverlay.geometry?.size ?? rect.size;
       windowRegions.add(
         InputWindowRegion(
           window: systemOverlay,
           rect: rect,
-          sourceRect: Offset.zero & rect.size,
+          sourceRect: Offset.zero & sourceSize,
           z: entries.length + 1,
           geometryLocked: true,
         ),

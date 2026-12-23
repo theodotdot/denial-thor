@@ -46,25 +46,33 @@ ThorPanelLayout? thorSystemOverlayPanel(
   return panels.firstOrNull;
 }
 
-/// The overlay's sheet rect in its panel's local coordinates.
+/// The overlay's popup rect in its panel's local coordinates.
 ///
-/// Like the reference phone shell, the overlay is a sheet on the panel's
-/// bottom edge, above its top inset, centred horizontally and never larger
-/// than the panel.
+/// It has quick settings' 8-pixel margin, an opaque shell panel behind the
+/// layer surface, and a uniform scale so the client's card keeps its aspect.
 Rect thorSystemOverlayLocalRect(ThorPanelLayout panel, DenialWindow overlay) {
+  const margin = 8.0;
   final panelSize = panel.rect.size;
   final topInset = thorPanelTopInset(panel);
   final surface = overlay.geometry?.size ?? panelSize;
-  final maxHeight = math.max(0.0, panelSize.height - topInset);
+  final maxWidth = math.max(0.0, panelSize.width - margin * 2);
+  final maxHeight = math.max(0.0, panelSize.height - topInset - margin * 2);
+  final widthScale = surface.width.isFinite && surface.width > 0
+      ? maxWidth / surface.width
+      : 1.0;
+  final heightScale = surface.height.isFinite && surface.height > 0
+      ? maxHeight / surface.height
+      : 1.0;
+  final scale = math.min(1.0, math.min(widthScale, heightScale));
   final width = surface.width.isFinite && surface.width > 0
-      ? math.min(surface.width, panelSize.width)
-      : panelSize.width;
+      ? surface.width * scale
+      : maxWidth;
   final height = surface.height.isFinite && surface.height > 0
-      ? math.min(surface.height, maxHeight)
+      ? surface.height * scale
       : maxHeight;
   return Rect.fromLTWH(
     (panelSize.width - width) / 2,
-    math.max(topInset, panelSize.height - height),
+    math.max(topInset + margin, panelSize.height - margin - height),
     width,
     height,
   );
@@ -86,17 +94,14 @@ class ThorSystemOverlayLayer extends ConsumerWidget {
   final ThorPanelLayout panel;
   final DenialWindow overlay;
 
-  static const Color _dim = Color(0x73000000);
+  static const Color _dim = Color(0x8A050608);
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = context.shellTheme;
+    final colors = theme.colors;
     final rect = thorSystemOverlayLocalRect(panel, overlay);
-    final glass =
-        theme.backdropBlurEnabled &&
-        (theme.transparencyMode == ShellTransparencyMode.glass ||
-            theme.backdropBlurSigma > 0);
-    final cache = glass ? WindowBackdropCache.maybeOf(context) : null;
+    final radius = theme.borderRadius(24);
     final barrier = ColoredBox(color: _dim);
     return Stack(
       fit: StackFit.expand,
@@ -111,25 +116,32 @@ class ThorSystemOverlayLayer extends ConsumerWidget {
             child: barrier,
           ),
         ),
-        if (cache != null)
-          Positioned.fromRect(
-            rect: rect,
-            child: WindowBackdropSlice(
-              cache: cache,
-              borderRadius: BorderRadius.vertical(
-                top: Radius.circular(theme.panelRadius.clamp(8.0, 44.0)),
-              ),
-              glass: theme.windowGlassShading,
-            ),
-          ),
         Positioned.fromRect(
           rect: rect,
-          child: IgnorePointer(
-            child: RepaintBoundary(
-              child: WindowSurfaceTree(
-                window: overlay,
-                includePopups: true,
-                presentationScale: panel.output.scale,
+          child: Container(
+            decoration: BoxDecoration(
+              color: colors.panelBackground.withValues(alpha: 0.98),
+              borderRadius: radius,
+              boxShadow: const <BoxShadow>[
+                BoxShadow(
+                  color: Color(0x77000000),
+                  blurRadius: 26,
+                  offset: Offset(0, 10),
+                ),
+              ],
+            ),
+            foregroundDecoration: BoxDecoration(
+              borderRadius: radius,
+              border: Border.all(color: colors.hairline),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: IgnorePointer(
+              child: RepaintBoundary(
+                child: WindowSurfaceTree(
+                  window: overlay,
+                  includePopups: true,
+                  presentationScale: panel.output.scale,
+                ),
               ),
             ),
           ),
