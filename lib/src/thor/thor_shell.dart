@@ -12,7 +12,8 @@ import 'package:denial_flutter_sdk/application.dart';
 import 'package:denial_flutter_sdk/input.dart' show ShellInputClip;
 import 'package:denial_flutter_sdk/localization.dart';
 import 'package:denial_flutter_sdk/models.dart';
-import 'package:denial_flutter_sdk/platform.dart' show DenialBridge;
+import 'package:denial_flutter_sdk/platform.dart'
+    show DenialBridge, DenialShellAction, DenialShellActionEvent;
 import 'package:denial_flutter_sdk/rendering.dart';
 import 'package:denial_flutter_sdk/dashboard.dart';
 import 'package:denial_flutter_sdk/plugin_settings.dart';
@@ -322,6 +323,7 @@ class _ThorRuntimeBindings extends ConsumerStatefulWidget {
 
 class _ThorRuntimeBindingsState extends ConsumerState<_ThorRuntimeBindings> {
   StreamSubscription<void>? _powerMenuRequests;
+  StreamSubscription<DenialShellActionEvent>? _shellActions;
   bool? _markerOwns;
 
   @override
@@ -359,6 +361,17 @@ class _ThorRuntimeBindingsState extends ConsumerState<_ThorRuntimeBindings> {
             ref.read(thorShellControllerProvider.notifier).openPowerMenu();
           }
         });
+    _shellActions = ref.read(denialBridgeProvider).shellActions.listen((event) {
+      if (!mounted || event.action != DenialShellAction.clientPointerPressed) {
+        return;
+      }
+      final monitorId = event.monitorId;
+      if (monitorId != null) {
+        ref
+            .read(thorShellControllerProvider.notifier)
+            .notePanelTouch(monitorId);
+      }
+    });
     ref.listenManual(thorShellControllerProvider, (_, _) => _syncInputMarker());
     ref.listenManual(
       shellControllerProvider.select(
@@ -375,6 +388,8 @@ class _ThorRuntimeBindingsState extends ConsumerState<_ThorRuntimeBindings> {
   void dispose() {
     unawaited(_powerMenuRequests?.cancel());
     _powerMenuRequests = null;
+    unawaited(_shellActions?.cancel());
+    _shellActions = null;
     try {
       final file = File(_inputMarkerPath);
       if (file.existsSync()) file.deleteSync();

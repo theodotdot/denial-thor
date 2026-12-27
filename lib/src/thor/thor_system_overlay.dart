@@ -50,11 +50,14 @@ final thorSystemOverlayProvider = Provider<DenialWindow?>((ref) {
 /// The user's native App size (`apps.scale`). Pinned desktop dialogs follow
 /// it like other desktop windows; the Thor popup deliberately presents them
 /// at the shell's 520-wide dialog size instead, dividing by this scale.
-final thorAppsScaleProvider = NotifierProvider<ThorAppsScaleController, double>(
-  ThorAppsScaleController.new,
-);
+typedef ThorAppsScale = ({double value, bool loaded});
 
-class ThorAppsScaleController extends Notifier<double> {
+final thorAppsScaleProvider =
+    NotifierProvider<ThorAppsScaleController, ThorAppsScale>(
+      ThorAppsScaleController.new,
+    );
+
+class ThorAppsScaleController extends Notifier<ThorAppsScale> {
   static const double _minimum = 1.0;
   static const double _maximum = 3.0;
 
@@ -62,7 +65,7 @@ class ThorAppsScaleController extends Notifier<double> {
   int _generation = 0;
 
   @override
-  double build() {
+  ThorAppsScale build() {
     final transport = DenialSettingsDocumentTransport(
       ref.watch(denialBridgeProvider),
     );
@@ -81,7 +84,7 @@ class ThorAppsScaleController extends Notifier<double> {
         // document, so an absent or unusable scale simply means 1.0.
       }
     });
-    return 1.0;
+    return (value: 1.0, loaded: false);
   }
 
   void _accept(DenialSettingsDocument document, int generation) {
@@ -95,16 +98,52 @@ class ThorAppsScaleController extends Notifier<double> {
       final decoded = jsonDecode(document.json);
       final apps = decoded is Map<String, Object?> ? decoded['apps'] : null;
       final scale = apps is Map<String, Object?> ? apps['scale'] : null;
-      state =
-          scale is num &&
-              scale.isFinite &&
-              scale >= _minimum &&
-              scale <= _maximum
-          ? scale.toDouble()
-          : 1.0;
+      state = (
+        value:
+            scale is num &&
+                scale.isFinite &&
+                scale >= _minimum &&
+                scale <= _maximum
+            ? scale.toDouble()
+            : 1.0,
+        loaded: true,
+      );
     } on Object {
-      state = 1.0;
+      state = (value: 1.0, loaded: true);
     }
+  }
+}
+
+/// The effective scale of the current dialog, captured when it opens. Native
+/// sets a Wayland client's scale at connect time; changing `apps.scale` later
+/// must not shrink or stretch an already-open dialog.
+final thorSystemOverlayAppsScaleProvider =
+    NotifierProvider<ThorSystemOverlayAppsScaleController, double>(
+      ThorSystemOverlayAppsScaleController.new,
+    );
+
+class ThorSystemOverlayAppsScaleController extends Notifier<double> {
+  int? _objectId;
+  double? _frozen;
+
+  @override
+  double build() {
+    final overlay = ref.watch(thorSystemOverlayProvider);
+    final apps = ref.watch(thorAppsScaleProvider);
+    if (overlay == null) {
+      _objectId = null;
+      _frozen = null;
+      return 1.0;
+    }
+    if (_objectId != overlay.objectId) {
+      _objectId = overlay.objectId;
+      _frozen = null;
+    }
+    if (overlay.isLayerShell) return 1.0;
+    if (_frozen == null && apps.loaded) {
+      _frozen = apps.value;
+    }
+    return _frozen ?? apps.value;
   }
 }
 
@@ -268,32 +307,6 @@ class _ThorSystemOverlayLayerState
     extends ConsumerState<ThorSystemOverlayLayer> {
   static const Color _dim = Color(0x66000000);
 
-  int? _focusedObjectId;
-
-  @override
-  void initState() {
-    super.initState();
-    _focusDialog();
-  }
-
-  @override
-  void didUpdateWidget(ThorSystemOverlayLayer oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.overlay.objectId != widget.overlay.objectId) {
-      _focusDialog();
-    }
-  }
-
-  void _focusDialog() {
-    final overlay = widget.overlay;
-    if (overlay.isLayerShell || _focusedObjectId == overlay.objectId) return;
-    _focusedObjectId = overlay.objectId;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || widget.overlay.objectId != overlay.objectId) return;
-      ref.read(denialBridgeProvider).focusWindow(overlay);
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
     final panel = widget.panel;
@@ -316,7 +329,7 @@ class _ThorSystemOverlayLayerState
       fill.color,
       fill.alpha,
     );
-    final appsScale = ref.watch(thorAppsScaleProvider);
+    final appsScale = ref.watch(thorSystemOverlayAppsScaleProvider);
     final rect = thorSystemOverlayLocalRect(
       panel,
       overlay,

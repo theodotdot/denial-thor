@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:denial_flutter_sdk/input.dart';
 import 'package:denial_flutter_sdk/models.dart';
+import 'package:denial_flutter_sdk/settings.dart';
 import 'package:denial_flutter_sdk/state.dart';
 
 import 'thor_model.dart';
@@ -44,7 +45,10 @@ class _ThorInputLayoutPublisherState
         ),
       ),
     );
-    ref.watch(thorAppsScaleProvider);
+    ref.watch(thorSystemOverlayAppsScaleProvider);
+    ref.watch(
+      shellSettingsProvider.select((settings) => settings.osk.resizeApps),
+    );
     _schedulePublish(panels);
     return widget.child;
   }
@@ -62,7 +66,8 @@ class _ThorInputLayoutPublisherState
   void _publish(List<ThorPanelLayout> panels) {
     final thor = ref.read(thorShellControllerProvider);
     final shell = ref.read(shellControllerProvider);
-    final appsScale = ref.read(thorAppsScaleProvider);
+    final appsScale = ref.read(thorSystemOverlayAppsScaleProvider);
+    final resizeApps = ref.read(shellSettingsProvider).osk.resizeApps;
     final locked = shell.locked;
     final shellRegions = <Rect>[];
     final softwareKeyboardRegions = <Rect>[];
@@ -186,6 +191,7 @@ class _ThorInputLayoutPublisherState
           entry.panel.rect,
           z: entries.length - 1 - index,
           hitTest: entry.hitTest,
+          fitWidth: resizeApps && entry.window.keyboardInset,
         ),
       );
       visibleSurfaceIds.addAll(entry.window.visibleSurfaceIds);
@@ -243,6 +249,8 @@ class _ThorInputLayoutPublisherState
                   anyModal ||
                   (lastTouched != null && !touchedAppActive))),
       exclusiveShellMode: locked,
+      observeClientPointerPresses: true,
+      padOskNavigation: oskRect != null,
       mobilePresentation: true,
     );
     if (_last?.hasSameRoutingAs(snapshot) ?? false) return;
@@ -327,13 +335,16 @@ class _ThorInputLayoutPublisherState
     Rect panelRect, {
     required int z,
     required bool hitTest,
+    required bool fitWidth,
   }) {
     final frame = window.presentationCoordinateRect;
     final content = window.contentCoordinateRect;
     if (frame.isEmpty || content.isEmpty) return const <InputWindowRegion>[];
     final widthScale = panelRect.width / frame.width;
     final heightScale = panelRect.height / frame.height;
-    final scale = widthScale > heightScale ? widthScale : heightScale;
+    final scale = fitWidth || widthScale > heightScale
+        ? widthScale
+        : heightScale;
     final frameLeft = (panelRect.width - frame.width * scale) / 2.0;
     const frameTop = 0.0;
     final clientRect = Rect.fromLTWH(
